@@ -505,7 +505,7 @@
     // Tempel URL Web App Google Apps Script Anda di sini (opsional) sebelum
     // upload ke GitHub Pages agar langsung otomatis terhubung di semua HP.
     // =========================================================================
-    const DEFAULT_SCRIPT_URL = "";
+    const DEFAULT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyAHV9gvajGA2DgJk25YpaWJipIgREMeVEAlbCSiPFuQJerBlUmvymOYSKEkOCHXlmbhw/exec";
 
     const STORAGE_KEY = 'budget_nikah_kami_data_v1';
     const SCRIPT_URL_KEY = 'budget_nikah_script_url';
@@ -606,6 +606,7 @@
     function getScriptUrl() {
       try {
         const saved = localStorage.getItem(SCRIPT_URL_KEY);
+        if (saved === 'off') return '';
         if (saved && saved.trim()) return saved.trim();
       } catch (e) {}
       return (DEFAULT_SCRIPT_URL || '').trim();
@@ -1319,7 +1320,7 @@
     // Sync Manual Button
     document.getElementById('btn-sync-now').addEventListener('click', () => {
       if (!getScriptUrl()) {
-        document.getElementById('script-url-input').value = '';
+        document.getElementById('script-url-input').value = DEFAULT_SCRIPT_URL;
         document.getElementById('settings-modal').classList.remove('hidden');
         showToast('Masukkan URL Google Apps Script terlebih dahulu', 'info');
       } else {
@@ -1330,7 +1331,7 @@
     // Settings Modal
     const settingsModal = document.getElementById('settings-modal');
     document.getElementById('btn-open-settings').addEventListener('click', () => {
-      document.getElementById('script-url-input').value = getScriptUrl();
+      document.getElementById('script-url-input').value = getScriptUrl() || DEFAULT_SCRIPT_URL;
       settingsModal.classList.remove('hidden');
     });
     document.getElementById('btn-close-settings').addEventListener('click', () => {
@@ -1343,14 +1344,14 @@
         settingsModal.classList.add('hidden');
         await syncFromSheets(true);
       } else {
-        localStorage.removeItem(SCRIPT_URL_KEY);
+        localStorage.setItem(SCRIPT_URL_KEY, 'off');
         setConnectionStatus('offline', 'Offline / Local');
         settingsModal.classList.add('hidden');
         showToast('Beralih ke mode Offline / Local', 'info');
       }
     });
     document.getElementById('btn-disconnect').addEventListener('click', () => {
-      localStorage.removeItem(SCRIPT_URL_KEY);
+      localStorage.setItem(SCRIPT_URL_KEY, 'off');
       document.getElementById('script-url-input').value = '';
       setConnectionStatus('offline', 'Offline / Local');
       showToast('Koneksi Google Sheets diputus', 'info');
