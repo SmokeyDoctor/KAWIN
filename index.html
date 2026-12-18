@@ -42,6 +42,13 @@
       box-shadow: 0 0 0 3px rgba(45, 90, 74, 0.15);
     }
 
+    /* Panel rincian item budget */
+    .rincian-panel {
+      margin-left: 0.25rem;
+      padding-left: 0.75rem;
+      border-left: 2px solid rgba(212, 163, 115, 0.5);
+    }
+
     /* Animasi progress bar */
     .progress-fill {
       transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
@@ -500,7 +507,7 @@
     // Tempel URL Web App Google Apps Script Anda di sini (opsional) sebelum
     // upload ke GitHub Pages agar langsung otomatis terhubung di semua HP.
     // =========================================================================
-    const DEFAULT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyAHV9gvajGA2DgJk25YpaWJipIgREMeVEAlbCSiPFuQJerBlUmvymOYSKEkOCHXlmbhw/exec";
+    const DEFAULT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyceR2E0SdOvuIUw-EGLu7rtCBQkXUt8hjKSPafwfwSv-73JTyK4K14pPG5v6cIB8gmTw/exec";
 
     const STORAGE_KEY = 'budget_nikah_kami_data_v1';
     const SCRIPT_URL_KEY = 'budget_nikah_script_url';
@@ -546,6 +553,7 @@
     }
 
     let state = loadState();
+    normalizeBudget();
     if (Array.isArray(state.penyumbang) && state.penyumbang.length) PENYUMBANG_LIST = tanpaOrtu(state.penyumbang);
     let activeTab = 'beranda';
     let donutChart = null;
@@ -659,7 +667,7 @@
     // =========================================================================
     // SINKRONISASI GOOGLE SHEETS (APPS SCRIPT)
     // =========================================================================
-    async function syncFromSheets(showSuccess = false) {
+    async function syncFromSheets(showSuccess = false, cobaMigrasi = true) {
       const url = getScriptUrl();
       if (!url) {
         setConnectionStatus('offline', 'Offline / Local');
@@ -674,16 +682,41 @@
         const data = await res.json();
         if (data.ok === false) throw new Error(data.error);
 
+        // Migrasi sekali: Sheets belum punya rincian, tapi di browser ini sudah ada
+        if (cobaMigrasi && Array.isArray(data.rincian) && data.rincian.length === 0) {
+          const lokal = [];
+          state.budget.forEach(b => (b.rincian || []).forEach(r => {
+            if (r.row == null) lokal.push({ action: 'addRincian', item: b.nama, nama: r.nama, budget: r.budget });
+          }));
+          if (lokal.length) {
+            for (const x of lokal) await postToSheets(x);
+            return await syncFromSheets(showSuccess, false);
+          }
+        }
+
         if (Array.isArray(data.penyumbang) && data.penyumbang.length) {
           PENYUMBANG_LIST = state.penyumbang = tanpaOrtu(data.penyumbang.map(String));
         }
 
         if (data.tanggalNikah) state.tanggalNikah = String(data.tanggalNikah).slice(0, 10);
         if (Array.isArray(data.budget) && data.budget.length) {
-          state.budget = data.budget.map(b => ({
-            nama: String(b.nama || b.item || '').trim(),
-            budget: Number(b.budget ?? b.anggaran) || 0
-          })).filter(b => b.nama);
+          const rincianLama = {};
+          state.budget.forEach(b => { rincianLama[b.nama] = b.rincian || []; });
+          const dariSheets = Array.isArray(data.rincian);
+          state.budget = data.budget.map(b => {
+            const nama = String(b.nama || b.item || '').trim();
+            return {
+              nama,
+              budget: Number(b.budget ?? b.anggaran) || 0,
+              // Jika Apps Script sudah mendukung rincian, Sheets jadi sumber data
+              rincian: dariSheets
+                ? data.rincian
+                    .filter(r => String(r.item).trim() === nama)
+                    .map(r => ({ nama: String(r.nama), budget: Number(r.budget) || 0, row: r.row ?? null }))
+                : (rincianLama[nama] || [])
+            };
+          }).filter(b => b.nama);
+          normalizeBudget();
         }
         if (Array.isArray(data.bayar)) {
           state.bayar = data.bayar.map((p, idx) => ({
@@ -1090,6 +1123,45 @@
         : 'Belum ada budget yang diisi.';
     }
 
+    // ----- Rincian item budget (sub-item) -----
+    const expandedBudget = new Set();
+
+    function sumRincian(b) {
+      return (b.rincian || []).reduce((t, r) => t + (Number(r.budget) || 0), 0);
+    }
+
+    // Jika item punya rincian, total budget item = jumlah rincian
+    function normalizeBudget() {
+      state.budget.forEach(b => {
+        if (!Array.isArray(b.rincian)) b.rincian = [];
+        b.rincian = b.rincian
+          .map(r => ({ nama: String(r.nama || '').trim(), budget: Math.max(0, Number(r.budget) || 0), row: r.row ?? null }))
+          .filter(r => r.nama);
+        if (b.rincian.length) b.budget = sumRincian(b);
+      });
+    }
+
+    // Simpan perubahan rincian lokal, lalu kirim ke Sheets (total item dihitung ulang di Sheets)
+    async function kirimRincian(payload, pesan) {
+      normalizeBudget();
+      saveState();
+      renderAll();
+      if (!payload) { showToast(`${pesan} (lokal)`); return; }
+      const synced = await postToSheets(payload);
+      showToast(synced ? `${pesan} (tersimpan ke Sheets)` : `${pesan} (lokal)`);
+      if (synced) syncFromSheets(false);
+    }
+
+    async function simpanPerubahanItem(item, pesan) {
+      normalizeBudget();
+      saveState();
+      renderAll();
+      const synced = await postToSheets({ action: 'updateBudget', nama: item.nama, budget: item.budget });
+      showToast(synced ? `${pesan} (total tersimpan ke Sheets)` : `${pesan} (lokal)`);
+    }
+
+    const ICON_TRASH = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>`;
+
     function renderBudget(m) {
       renderBudgetSummary(m.totalBudget, state.budget, m);
       const container = document.getElementById('budget-list-container');
@@ -1098,6 +1170,41 @@
         const sisa = b.budget - real;
         const pct = b.budget > 0 ? Math.min(100, (real / b.budget) * 100) : (real > 0 ? 100 : 0);
         const isOver = sisa < 0;
+        const rinci = b.rincian || [];
+        const adaRinci = rinci.length > 0;
+        const terbuka = expandedBudget.has(b.nama);
+
+        const budgetField = adaRinci
+          ? `<div class="text-right">
+               <p class="text-[11px] font-medium text-gray-500">Total dari ${rinci.length} rincian</p>
+               <p class="text-sm font-bold text-sage-700">${formatRp(b.budget)}</p>
+             </div>`
+          : `<label class="text-[11px] font-medium text-gray-500">Budget:</label>
+             <input type="number" min="0" step="50000" value="${b.budget}" data-index="${idx}"
+               class="budget-inline-input input-editable w-32 sm:w-36 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-right" />`;
+
+        const panel = terbuka ? `
+          <div class="rincian-panel space-y-2.5">
+            ${adaRinci ? '' : `<p class="text-[11px] text-gray-500 leading-relaxed">Tambahkan rincian (misal: baju, sepatu). Setelah ada rincian, total item ini otomatis mengikuti jumlah semua rincian.</p>`}
+            ${rinci.map((r, j) => `
+              <div class="flex items-center gap-2">
+                <input type="text" value="${escapeHtml(r.nama)}" data-i="${idx}" data-j="${j}"
+                  class="rincian-nama input-editable flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-xs" />
+                <input type="number" min="0" step="10000" value="${r.budget}" data-i="${idx}" data-j="${j}"
+                  class="rincian-jumlah input-editable w-28 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-right" />
+                <button data-i="${idx}" data-j="${j}" title="Hapus rincian"
+                  class="btn-del-rincian p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors shrink-0">${ICON_TRASH}</button>
+              </div>`).join('')}
+            <div class="rincian-add-row flex items-center gap-2 pt-1">
+              <input type="text" placeholder="Rincian baru (misal: Baju)" data-i="${idx}"
+                class="rincian-new-nama input-editable flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-xs" />
+              <input type="number" min="0" step="10000" placeholder="Nominal" data-i="${idx}"
+                class="rincian-new-jumlah input-editable w-28 rounded-lg px-2.5 py-1.5 text-xs text-right" />
+              <button data-i="${idx}"
+                class="btn-add-rincian px-3 py-2 rounded-lg bg-sage-500 hover:bg-sage-700 text-white text-xs font-semibold transition-colors active:scale-95 shrink-0">Tambah</button>
+            </div>
+          </div>` : '';
+
         return `
           <div class="bg-white rounded-2xl p-4 border ${isOver ? 'border-red-200 bg-red-50/30' : 'border-sage-100'} shadow-sm space-y-3">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1109,28 +1216,21 @@
                   Sisa: <span class="font-bold ${isOver ? 'text-red-600' : 'text-emerald-700'}">${formatRp(sisa)}</span>
                 </p>
               </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <label class="text-[11px] font-medium text-gray-500">Budget:</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="50000"
-                  value="${b.budget}"
-                  data-index="${idx}"
-                  class="budget-inline-input input-editable w-32 sm:w-36 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-right"
-                />
-              </div>
+              <div class="flex items-center gap-2 shrink-0">${budgetField}</div>
             </div>
             <div class="w-full h-2.5 bg-sage-100 rounded-full overflow-hidden">
               <div class="progress-fill h-full rounded-full ${isOver ? 'bg-red-500' : 'bg-sage-500'}" style="width: ${pct}%"></div>
             </div>
+            <button data-i="${idx}" class="btn-toggle-rinci px-3 py-1.5 rounded-lg bg-gold-100 hover:bg-gold-400/30 text-sage-800 text-xs font-semibold border border-gold-400/40 transition-colors">
+              ${adaRinci ? `Rincian (${rinci.length})` : '+ Rincian'} ${terbuka ? '\u25B4' : '\u25BE'}
+            </button>
+            ${panel}
           </div>
         `;
       }).join('');
 
-      // Listener inline edit budget
+      // Listener inline edit budget (item tanpa rincian)
       container.querySelectorAll('.budget-inline-input').forEach(inp => {
-        // Total & status ikut berubah saat angka masih diketik
         inp.addEventListener('input', () => {
           const i = Number(inp.dataset.index);
           const draft = state.budget.map((b, j) =>
@@ -1141,12 +1241,79 @@
           const i = Number(e.target.dataset.index);
           const item = state.budget[i];
           if (!item) return;
-          const newVal = Math.max(0, Number(e.target.value) || 0);
-          item.budget = newVal;
-          saveState();
-          renderAll();
-          const synced = await postToSheets({ action: 'updateBudget', nama: item.nama, budget: newVal });
-          showToast(synced ? `Budget "${item.nama}" tersimpan ke Sheets` : `Budget "${item.nama}" diperbarui (lokal)`);
+          item.budget = Math.max(0, Number(e.target.value) || 0);
+          await simpanPerubahanItem(item, `Budget "${item.nama}" diperbarui`);
+        });
+      });
+
+      // Buka / tutup panel rincian
+      container.querySelectorAll('.btn-toggle-rinci').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = state.budget[Number(btn.dataset.i)];
+          if (!item) return;
+          if (expandedBudget.has(item.nama)) expandedBudget.delete(item.nama);
+          else expandedBudget.add(item.nama);
+          renderBudget(m);
+        });
+      });
+
+      // Tambah rincian
+      container.querySelectorAll('.btn-add-rincian').forEach(btn => {
+        const tambah = async () => {
+          const item = state.budget[Number(btn.dataset.i)];
+          if (!item) return;
+          const row = btn.closest('.rincian-add-row');
+          const nama = row.querySelector('.rincian-new-nama').value.trim();
+          const jumlah = Math.max(0, Number(row.querySelector('.rincian-new-jumlah').value) || 0);
+          if (!nama) { showToast('Isi nama rincian dulu', 'error'); return; }
+          item.rincian = item.rincian || [];
+          item.rincian.push({ nama, budget: jumlah });
+          expandedBudget.add(item.nama);
+          await kirimRincian({ action: 'addRincian', item: item.nama, nama, budget: jumlah }, `Rincian "${nama}" ditambahkan`);
+        };
+        btn.addEventListener('click', tambah);
+        btn.closest('.rincian-add-row').querySelectorAll('input').forEach(inp => {
+          inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); tambah(); } });
+        });
+      });
+
+      // Ubah nama / nominal rincian
+      container.querySelectorAll('.rincian-nama').forEach(inp => {
+        inp.addEventListener('change', async () => {
+          const item = state.budget[Number(inp.dataset.i)];
+          const r = item && item.rincian[Number(inp.dataset.j)];
+          if (!r) return;
+          const nama = inp.value.trim();
+          if (!nama) { renderBudget(m); return; }
+          const namaLama = r.nama;
+          r.nama = nama;
+          await kirimRincian(r.row ? { action: 'updateRincian', row: r.row, item: item.nama, namaLama, nama, budget: r.budget } : null,
+            'Nama rincian diperbarui');
+        });
+      });
+      container.querySelectorAll('.rincian-jumlah').forEach(inp => {
+        inp.addEventListener('change', async () => {
+          const item = state.budget[Number(inp.dataset.i)];
+          const r = item && item.rincian[Number(inp.dataset.j)];
+          if (!r) return;
+          r.budget = Math.max(0, Number(inp.value) || 0);
+          await kirimRincian(r.row ? { action: 'updateRincian', row: r.row, item: item.nama, namaLama: r.nama, nama: r.nama, budget: r.budget } : null,
+            `Rincian "${r.nama}" diperbarui`);
+        });
+      });
+
+      // Hapus rincian
+      container.querySelectorAll('.btn-del-rincian').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = state.budget[Number(btn.dataset.i)];
+          const j = Number(btn.dataset.j);
+          const r = item && item.rincian[j];
+          if (!r) return;
+          openConfirm('Hapus Rincian', `Hapus rincian "${r.nama}" (${formatRp(r.budget)}) dari "${item.nama}"?`, async () => {
+            item.rincian.splice(j, 1);
+            await kirimRincian(r.row ? { action: 'deleteRincian', row: r.row, item: item.nama, nama: r.nama, budget: r.budget } : null,
+              'Rincian dihapus');
+          });
         });
       });
 
@@ -1328,7 +1495,7 @@
       const nama = document.getElementById('new-budget-name').value.trim();
       const budget = Math.max(0, Number(document.getElementById('new-budget-amount').value) || 0);
       if (!nama) return;
-      state.budget.push({ nama, budget });
+      state.budget.push({ nama, budget, rincian: [] });
       saveState();
       document.getElementById('new-budget-name').value = '';
       document.getElementById('new-budget-amount').value = '';
@@ -1440,6 +1607,7 @@
           const parsed = JSON.parse(reader.result);
           if (!parsed || !Array.isArray(parsed.budget)) throw new Error('Format salah');
           state = parsed;
+          normalizeBudget();
           saveState();
           renderAll();
           settingsModal.classList.add('hidden');
@@ -1456,6 +1624,7 @@
     document.getElementById('btn-reset-local').addEventListener('click', () => {
       openConfirm('Reset Data Lokal', 'Semua perubahan lokal akan dikembalikan ke data awal default. Lanjutkan?', () => {
         state = getDefaultState();
+        normalizeBudget();
         saveState();
         renderAll();
         settingsModal.classList.add('hidden');
