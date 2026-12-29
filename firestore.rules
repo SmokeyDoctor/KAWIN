@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Tanpa login: hanya yang tahu kode ruang (acak, 26 karakter) yang bisa membuka.
+    // Daftar ruang tidak bisa dilihat dan ruang tidak bisa dihapus dari aplikasi.
+    match /ruang/{kode} {
+      allow get: if kode.size() >= 26;
+      allow create, update: if kode.size() >= 26
+        && request.resource.data.keys().hasOnly(['v', 'r'])
+        && request.resource.data.r is map;
+      allow list, delete: if false;
+    }
+  }
+}
